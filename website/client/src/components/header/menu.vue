@@ -1,6 +1,5 @@
 <template>
   <div>
-    <creator-intro />
     <profileModal />
     <report-flag-modal />
     <report-member-modal />
@@ -15,7 +14,7 @@
       <router-link
         to="/"
         class="brand-home-link"
-        aria-label="习惯与心愿看板"
+        aria-label="KidsPanel"
       >
         <span
           class="logo svg-icon"
@@ -303,7 +302,6 @@
               v-html="icons.sync"
             ></div>
           </a>
-          <notification-menu class="item-with-icon" />
           <user-dropdown class="item-with-icon" />
         </div>
       </b-collapse>
@@ -959,8 +957,6 @@ import svgHourglasses from '@/assets/svg/hourglass.svg?raw';
 import chevronDownIcon from '@/assets/svg/chevron-down.svg?raw';
 const melior = `<svg viewBox="0 0 36 36" width="32" height="32" xmlns="http://www.w3.org/2000/svg" fill="none"><rect x="2" y="2" width="32" height="32" rx="9" fill="#ffffff" fill-opacity="0.16" stroke="#ffffff" stroke-width="2"/><path d="M18 8.5L20.7 14L26.8 14.9L22.4 19.2L23.4 25.3L18 22.4L12.6 25.3L13.6 19.2L9.2 14.9L15.3 14L18 8.5Z" fill="#ffffff"/></svg>`;
 
-import creatorIntro from '../creatorIntro';
-import notificationMenu from './notificationsDropdown';
 import profileModal from '../userMenu/profileModal';
 import reportFlagModal from '../chat/reportFlagModal';
 import reportMemberModal from '../members/reportMemberModal';
@@ -973,8 +969,6 @@ import { userStateMixin } from '../../mixins/userState';
 
 export default {
   components: {
-    creatorIntro,
-    notificationMenu,
     profileModal,
     reportFlagModal,
     reportMemberModal,
