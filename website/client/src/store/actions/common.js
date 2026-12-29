@@ -25,9 +25,9 @@ export function hatch (store, params) {
 
 export function setTitle (store, params) {
   if (params.subSection && params.section) {
-    store.state.title = `${params.subSection} | ${params.section} | 习惯与心愿看板`;
+    store.state.title = `${params.subSection} | ${params.section} | KidsPanel`;
   } else if (params.section) {
-    store.state.title = `${params.section} | 习惯与心愿看板`;
+    store.state.title = `${params.section} | KidsPanel`;
   } else if (params.fullTitle) {
     store.state.title = params.fullTitle;
   }

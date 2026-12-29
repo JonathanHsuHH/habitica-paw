@@ -61,7 +61,7 @@ export default function clientStore () {
     getters,
     state: {
       serverAppVersion: null,
-      title: '习惯与心愿看板',
+      title: 'KidsPanel',
       isUserLoggedIn,
       // Means the user and the user's tasks are ready
       // @TODO use store.user.loaded since it's an async resource?
