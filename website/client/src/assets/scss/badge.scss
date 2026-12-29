@@ -1,0 +1,87 @@
+.badge {
+  font-size: 12px;
+  font-weight: bold;
+  line-height: 1.33;
+  text-align: center;
+  color: $gray-100;
+
+  padding: 0.25rem 0.5rem;
+  box-shadow: 0 1px 3px 0 rgba($black, 0.12), 0 1px 2px 0 rgba($black, 0.24);
+}
+
+.badge-sm {
+  font-size: 10px;
+}
+
+.badge-pill {
+  border-radius: 12px;
+}
+
+.badge-round {
+  height: 1.5rem;
+  width: 1.5rem;
+  border-radius: 100%;
+}
+
+.badge-default {
+  background: $gray-600;
+  box-shadow: none;
+}
+
+.badge-dialog {
+  position: absolute;
+  left: -16px;
+  top: -16px;
+
+  .badge-pin {
+    width: 36px;
+    height: 36px;
+    padding: 0.5rem;
+  }
+}
+
+.badge-item {
+  position: absolute;
+  top: -9px;
+}
+
+.badge-top {
+  position: absolute;
+  left: calc((100% - 24px) / 2);
+  top: -12px;
+}
+
+.badge-blue {
+  background: $blue-100;
+  color: white;
+}
+
+.badge-green {
+  background: $green-100;
+  color: white;
+}
+
+.badge-yellow {
+  background: $yellow-100;
+  color: $yellow-1;
+}
+
+.badge-purple {
+  background: $purple-400;
+  color: $white;
+}
+
+.badge-orange {
+  background: $orange-100;
+  color: $orange-1;
+}
+
+.badge-red {
+  background: $red-100;
+  color: white;
+}
+
+.badge-teal {
+  background: $teal-100;
+  color: white;
+}
