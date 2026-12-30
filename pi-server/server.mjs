@@ -2,6 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -140,6 +141,34 @@ const AVAILABLE_LANGUAGES = [
   { code: 'zh', name: '简体中文', momentLangCode: 'zh-cn' },
   { code: 'en', name: 'English', momentLangCode: 'en-gb' },
 ];
+
+function buildCompressedAsset(rawBuffer, contentType) {
+  const gzipped = zlib.gzipSync(rawBuffer, { level: 9 });
+  const etag = `"${crypto.createHash('sha1').update(rawBuffer).digest('hex').slice(0, 16)}"`;
+  return { raw: rawBuffer, gzip: gzipped, etag, contentType };
+}
+
+const I18N_HTTP_CACHE = Object.fromEntries(
+  AVAILABLE_LANGUAGES.map((language) => {
+    const bundle = I18N_CACHE[language.code] || I18N_CACHE.zh;
+    const coreScript = `(function () {
+      if (!window) return;
+      window['habitica-i18n'] = ${JSON.stringify({
+        availableLanguages: AVAILABLE_LANGUAGES,
+        language,
+        strings: bundle.core,
+      })};
+    })();`;
+    const contentJson = JSON.stringify(bundle.content);
+    return [
+      language.code,
+      {
+        core: buildCompressedAsset(Buffer.from(coreScript, 'utf8'), 'application/javascript; charset=utf-8'),
+        content: buildCompressedAsset(Buffer.from(contentJson, 'utf8'), 'application/json; charset=utf-8'),
+      },
+    ];
+  }),
+);
 
 function createDefaultWishlist() {
   return [];
@@ -672,13 +701,78 @@ function bumpUserVersion() {
   }
 }
 
-function sendJson(res, statusCode, payload) {
-  const body = JSON.stringify(payload);
+function writeCompressedBuffer(req, res, statusCode, headers, rawBuffer) {
+  const acceptEncoding = String(req?.headers?.['accept-encoding'] || '');
+  if (rawBuffer.length >= 1024 && acceptEncoding.includes('gzip')) {
+    const gz = zlib.gzipSync(rawBuffer, { level: 6 });
+    res.writeHead(statusCode, {
+      ...headers,
+      'Content-Encoding': 'gzip',
+      'Content-Length': String(gz.length),
+      Vary: 'Accept-Encoding',
+    });
+    if (req?.method === 'HEAD') {
+      res.end();
+      return;
+    }
+    res.end(gz);
+    return;
+  }
   res.writeHead(statusCode, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
+    ...headers,
+    'Content-Length': String(rawBuffer.length),
+    Vary: 'Accept-Encoding',
   });
-  res.end(body);
+  if (req?.method === 'HEAD') {
+    res.end();
+    return;
+  }
+  res.end(rawBuffer);
+}
+
+function sendCachedAsset(req, res, asset, cacheControl) {
+  const ifNoneMatch = req.headers['if-none-match'];
+  const baseHeaders = {
+    'Content-Type': asset.contentType,
+    'Cache-Control': cacheControl,
+    ETag: asset.etag,
+    Vary: 'Accept-Encoding',
+  };
+  if (ifNoneMatch && ifNoneMatch.includes(asset.etag)) {
+    res.writeHead(304, baseHeaders);
+    res.end();
+    return;
+  }
+  const acceptEncoding = String(req.headers['accept-encoding'] || '');
+  const useGzip = acceptEncoding.includes('gzip');
+  const buf = useGzip ? asset.gzip : asset.raw;
+  const headers = {
+    ...baseHeaders,
+    'Content-Length': String(buf.length),
+  };
+  if (useGzip) {
+    headers['Content-Encoding'] = 'gzip';
+  }
+  res.writeHead(200, headers);
+  if (req.method === 'HEAD') {
+    res.end();
+    return;
+  }
+  res.end(buf);
+}
+
+function sendJson(res, statusCode, payload, req = null) {
+  const body = Buffer.from(JSON.stringify(payload), 'utf8');
+  writeCompressedBuffer(
+    req || res._req,
+    res,
+    statusCode,
+    {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+    },
+    body,
+  );
 }
 
 function ok(res, data, extra = {}) {
@@ -1156,6 +1250,8 @@ function createTaskFromInput(input) {
   return base;
 }
 
+const COMPRESSIBLE_EXTS = new Set(['.html', '.js', '.mjs', '.css', '.json', '.svg']);
+
 function serveStaticFile(req, res, pathname) {
   if (!fs.existsSync(DIST_DIR)) {
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -1167,32 +1263,81 @@ function serveStaticFile(req, res, pathname) {
   if (safePath === '/' || safePath === '') safePath = '/index.html';
   let filePath = path.join(DIST_DIR, safePath);
 
+  let isSpaFallback = false;
   if (!filePath.startsWith(DIST_DIR) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
     filePath = path.join(DIST_DIR, 'index.html');
+    isSpaFallback = true;
   }
 
+  const stat = fs.statSync(filePath);
   const ext = path.extname(filePath).toLowerCase();
   const contentType = MIME_TYPES[ext] || 'application/octet-stream';
-  const acceptEncoding = req.headers['accept-encoding'] || '';
-  const isAsset = safePath.startsWith('/assets/');
+  const acceptEncoding = String(req.headers['accept-encoding'] || '');
+  const isHashedAsset = !isSpaFallback && safePath.startsWith('/assets/');
+  const isStaticMedia = !isSpaFallback && (safePath.startsWith('/static/') || safePath === '/favicon.ico' || safePath === '/favicon.svg');
+  const cacheControl = isHashedAsset
+    ? 'public, max-age=31536000, immutable'
+    : (isStaticMedia ? 'public, max-age=604800' : 'no-cache');
+  const etag = `W/"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
 
-  if (acceptEncoding.includes('gzip') && (ext === '.js' || ext === '.css' || ext === '.svg')) {
+  if (req.headers['if-none-match'] && req.headers['if-none-match'].includes(etag)) {
+    res.writeHead(304, {
+      'Cache-Control': cacheControl,
+      ETag: etag,
+      Vary: 'Accept-Encoding',
+    });
+    res.end();
+    return;
+  }
+
+  if (acceptEncoding.includes('gzip') && COMPRESSIBLE_EXTS.has(ext)) {
     const compressedPath = path.join(DIST_DIR, 'compressed', path.basename(filePath));
     if (fs.existsSync(compressedPath)) {
+      const gzStat = fs.statSync(compressedPath);
       res.writeHead(200, {
         'Content-Type': contentType,
         'Content-Encoding': 'gzip',
-        'Cache-Control': isAsset ? 'public, max-age=31536000, immutable' : 'no-cache',
+        'Content-Length': String(gzStat.size),
+        'Cache-Control': cacheControl,
+        ETag: etag,
+        Vary: 'Accept-Encoding',
       });
+      if (req.method === 'HEAD') {
+        res.end();
+        return;
+      }
       fs.createReadStream(compressedPath).pipe(res);
+      return;
+    }
+
+    if (stat.size >= 512) {
+      res.writeHead(200, {
+        'Content-Type': contentType,
+        'Content-Encoding': 'gzip',
+        'Cache-Control': cacheControl,
+        ETag: etag,
+        Vary: 'Accept-Encoding',
+      });
+      if (req.method === 'HEAD') {
+        res.end();
+        return;
+      }
+      fs.createReadStream(filePath).pipe(zlib.createGzip({ level: 6 })).pipe(res);
       return;
     }
   }
 
   res.writeHead(200, {
     'Content-Type': contentType,
-    'Cache-Control': isAsset ? 'public, max-age=31536000, immutable' : 'no-cache',
+    'Content-Length': String(stat.size),
+    'Cache-Control': cacheControl,
+    ETag: etag,
+    Vary: 'Accept-Encoding',
   });
+  if (req.method === 'HEAD') {
+    res.end();
+    return;
+  }
   fs.createReadStream(filePath).pipe(res);
 }
 
@@ -1202,34 +1347,17 @@ async function handleApi(req, res, parsedUrl) {
   const apiPath = pathname.replace(/^\/api\/v[34]/, '');
 
   // --- i18n endpoints ---
-  if (method === 'GET' && apiPath === '/i18n/core') {
+  if ((method === 'GET' || method === 'HEAD') && apiPath === '/i18n/core') {
     const langCode = state.user.preferences.language === 'en' ? 'en' : 'zh';
-    const bundle = I18N_CACHE[langCode] || I18N_CACHE.zh;
-    const language = AVAILABLE_LANGUAGES.find((l) => l.code === langCode) || AVAILABLE_LANGUAGES[0];
-    const script = `(function () {
-      if (!window) return;
-      window['habitica-i18n'] = ${JSON.stringify({
-        availableLanguages: AVAILABLE_LANGUAGES,
-        language,
-        strings: bundle.core,
-      })};
-    })();`;
-    res.writeHead(200, {
-      'Content-Type': 'application/javascript; charset=utf-8',
-      'Cache-Control': 'no-cache',
-    });
-    res.end(script);
+    const asset = (I18N_HTTP_CACHE[langCode] || I18N_HTTP_CACHE.zh).core;
+    sendCachedAsset(req, res, asset, 'public, max-age=3600, stale-while-revalidate=86400');
     return;
   }
 
-  if (method === 'GET' && apiPath === '/i18n/content') {
+  if ((method === 'GET' || method === 'HEAD') && apiPath === '/i18n/content') {
     const langCode = state.user.preferences.language === 'en' ? 'en' : 'zh';
-    const bundle = I18N_CACHE[langCode] || I18N_CACHE.zh;
-    res.writeHead(200, {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-cache',
-    });
-    res.end(JSON.stringify(bundle.content));
+    const asset = (I18N_HTTP_CACHE[langCode] || I18N_HTTP_CACHE.zh).content;
+    sendCachedAsset(req, res, asset, 'public, max-age=3600, stale-while-revalidate=86400');
     return;
   }
 
@@ -1837,14 +1965,20 @@ function serializeTodo(task) {
 }
 
 function sendV1Json(res, statusCode, payload) {
-  res.writeHead(statusCode, {
-    "Content-Type": "application/json; charset=utf-8",
-    "Cache-Control": "no-store",
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization",
-  });
-  res.end(JSON.stringify(payload));
+  const body = Buffer.from(JSON.stringify(payload), 'utf8');
+  writeCompressedBuffer(
+    res._req,
+    res,
+    statusCode,
+    {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    },
+    body,
+  );
 }
 
 async function handleLlmApi(req, res, parsedUrl) {
@@ -2238,6 +2372,7 @@ async function handleLlmApi(req, res, parsedUrl) {
 }
 
 const server = http.createServer(async (req, res) => {
+  res._req = req;
   try {
     const parsedUrl = new URL(req.url, `http://${req.headers.host || '127.0.0.1'}`);
     if (parsedUrl.pathname === '/api/v1' || parsedUrl.pathname.startsWith('/api/v1/')) {
